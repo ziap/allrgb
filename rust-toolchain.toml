@@ -1,0 +1,4 @@
+[toolchain]
+channel = "stable-2026-10-15"
+components = [ "rust-analyzer" ]
+profile = "minimal"
