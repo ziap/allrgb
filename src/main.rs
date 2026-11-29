@@ -171,9 +171,106 @@ mod tests {
   }
 }
 
-// i = x + y * width + z * width * height
-// i = v[0] + s[1] * (v[1] + s[1] * s[2])
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+struct Edge {
+  vertex_from: u32,
+  vertex_to: u32,
+}
+
+struct Graph {
+  adjacency: Box<[u32]>,
+  offsets: Box<[u32]>,
+}
+
+impl Graph {
+  fn from_edges(edges: &[Edge]) -> Self {
+    let mut undirected: Vec<Edge> = edges.iter().copied().chain(edges.iter().map(|e| Edge {
+      vertex_from: e.vertex_to,
+      vertex_to: e.vertex_from,
+    })).collect();
+
+    undirected.sort();
+    undirected.dedup();
+
+    let num_vertices = undirected.last().map_or(0, |edge| edge.vertex_from + 1);
+    let mut offsets: Vec<u32> = Vec::with_capacity((num_vertices + 1) as usize);
+
+    for (i, edge) in undirected.iter().enumerate() {
+      while offsets.len() <= edge.vertex_from as usize {
+        offsets.push(i as u32);
+      }
+    }
+
+    offsets.push(undirected.len() as u32);
+
+    Self {
+      adjacency: undirected.iter().map(|e| e.vertex_to).collect(),
+      offsets: offsets.into(),
+    }
+  }
+
+  fn num_vertices(&self) -> usize {
+    self.offsets.len() - 1
+  }
+
+  fn adjacent(&self, vertex: u32) -> &[u32] {
+    let l = self.offsets[vertex as usize] as usize;
+    let r = self.offsets[(vertex + 1) as usize] as usize;
+    &self.adjacency[l..r]
+  }
+}
+
+struct Tree {
+  parent: Box<[u32]>,
+  root: u32,
+}
+
+impl Tree {
+  const NIL: u32 = u32::MAX;
+
+  fn from_edges(edges: &[Edge], root: u32) -> Self {
+    let graph = Graph::from_edges(edges);
+
+    let mut parent: Box<[u32]> = vec![Self::NIL; graph.num_vertices()].into();
+    let mut stack = vec![root];
+    parent[root as usize] = root;
+
+    while let Some(node) = stack.pop() {
+      for &child in graph.adjacent(node) {
+        let index = child as usize;
+        if parent[index] < Self::NIL {
+          continue;
+        }
+        parent[index] = node;
+        stack.push(child);
+      }
+    }
+
+    Tree { parent, root }
+  }
+}
 
 fn main() {
-    println!("Hello, world!");
+  const PACKER: CoordinatePacker<2> = CoordinatePacker::from_sizes(&[8, 8]);
+
+  let mut edges = Vec::<Edge>::new();
+
+  for y in 0u16..8 {
+    for x in 1u16..8 {
+      edges.push(Edge {
+        vertex_from: PACKER.pack(&[x, y]),
+        vertex_to: PACKER.pack(&[x - 1, y]),
+      });
+    }
+  }
+
+  for y in 1u16..8 {
+    edges.push(Edge {
+      vertex_from: PACKER.pack(&[0, y]),
+      vertex_to: PACKER.pack(&[0, y - 1]),
+    });
+  }
+
+  let tree = Tree::from_edges(&edges, 0);
+  dbg!(tree.parent);
 }
