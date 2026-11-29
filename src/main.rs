@@ -250,6 +250,72 @@ impl Tree {
   }
 }
 
+struct Fmc256 {
+  state: [u64; 4],
+}
+
+impl Fmc256 {
+  const MUL: u128 = 0xfff50ea19bd7a2c5;
+  const BAD_STATE: [u64; 4] = [u64::MAX, u64::MAX, u64::MAX, (Self::MUL - 1) as u64];
+
+  fn from_seed(seed: &[u64; 4]) -> Self {
+    let mut state: [u64; 4] = [
+      0x736f6d6570736575 ^ seed[0],
+      0x646f72616e646f6d ^ seed[1],
+      0x6c7967656e657261 ^ seed[2],
+      0x7465646279746573 ^ seed[3],
+    ];
+
+    for _ in 0..4 {
+      state[0] = state[0].wrapping_add(state[1]);
+      state[1] = state[1].rotate_left(13);
+      state[1] ^= state[0];
+      state[0] = state[0].rotate_left(32);
+      state[2] = state[2].wrapping_add(state[3]);
+      state[3] = state[3].rotate_left(16);
+      state[3] ^= state[2];
+      state[0] = state[0].wrapping_add(state[3]);
+      state[3] = state[3].rotate_left(21);
+      state[3] ^= state[0];
+      state[2] = state[2].wrapping_add(state[1]);
+      state[1] = state[1].rotate_left(17);
+      state[1] ^= state[2];
+      state[2] = state[2].rotate_left(32);
+
+      let mut carry = u128::from(state[3]);
+      for limb in state[0..3].iter_mut() {
+        let m = u128::from(*limb) * Self::MUL + carry;
+        *limb = m as u64;
+        carry = m >> 64;
+      }
+      state[3] = carry as u64;
+    }
+
+    if state == [0; 4] || state == Self::BAD_STATE {
+      state[0] ^= 1;
+    }
+
+    Fmc256 { state }
+  }
+
+  #[inline]
+  fn next(&mut self) -> u64 {
+    let result = self.state[2] ^ self.state[3];
+    let m = u128::from(self.state[0]) * Self::MUL + u128::from(self.state[3]);
+    self.state[0] = self.state[1];
+    self.state[1] = self.state[2];
+    self.state[2] = m as u64;
+    self.state[3] = (m >> 64) as u64;
+    result
+  }
+
+  #[inline]
+  fn next_int(&mut self, range: u64) -> u64 {
+    let m = u128::from(self.next()) * u128::from(range);
+    (m >> 64) as u64
+  }
+}
+
 fn main() {
   const PACKER: CoordinatePacker<2> = CoordinatePacker::from_sizes(&[8, 8]);
 
