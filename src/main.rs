@@ -1,4 +1,4 @@
-use std::{array, fs::File};
+use std::{array, collections::VecDeque, fs::File};
 use png;
 use std::io::BufWriter;
 use png::{ColorType, Encoder};
@@ -256,6 +256,7 @@ impl Tree {
 
   fn update_root(&mut self, new_root: u32) {
     self.parent[self.root as usize] = new_root;
+    self.parent[new_root as usize] = new_root;
     self.root = new_root;
   }
 }
@@ -310,25 +311,6 @@ impl Fmc256 {
   fn next_int(&mut self, range: u64) -> u64 {
     let m = u128::from(self.next()) * u128::from(range);
     (m >> 64) as u64
-  }
-}
-
-struct BoundedList<T: Default, const N: usize> {
-  items: [T; N],
-  len: usize,
-}
-
-impl<T: Default, const N: usize> BoundedList<T, N> {
-  fn empty() -> Self {
-    Self {
-      items: array::from_fn(|_| T::default()),
-      len: 0,
-    }
-  }
-
-  fn push(&mut self, item: T) {
-    self.items[self.len] = item;
-    self.len += 1;
   }
 }
 
@@ -556,16 +538,74 @@ fn dfs<const N: usize>(tree: &Tree, packer: &CoordinatePacker<N>) -> Vec<u32> {
   path
 }
 
+fn bfs<const N: usize>(tree: &Tree, packer: &CoordinatePacker<N>) -> Vec<u32> {
+  let mut queue = VecDeque::<u32>::new();
+  queue.push_back(tree.root);
+  let mut path = Vec::<u32>::new();
+
+  while let Some(node) = queue.pop_front() {
+    path.push(node);
+
+    for axis in 0..N {
+      for delta in [-1, 1] {
+        if let Some(adj) = packer.neighbor(node, axis as u32, delta) {
+          if tree.parent[adj as usize] == node {
+            queue.push_back(adj);
+          }
+        }
+      }
+    }
+  }
+
+  path
+}
+
+fn distort<const N: usize>(tree: &mut Tree, packer: &CoordinatePacker<N>, rng: &mut Fmc256, cover: u32) {
+  let mut covered = vec![false; 1 << 24];
+  let mut covered_count = 1;
+
+  let mut neighbor = Vec::<u32>::new();
+
+  covered[tree.root as usize] = true;
+  while covered_count < cover {
+    neighbor.clear();
+
+    for axis in 0..N {
+      for delta in [-1, 1] {
+        if let Some(adj) = packer.neighbor(tree.root, axis as u32, delta) {
+          neighbor.push(adj);
+        }
+      }
+    }
+
+    let new_root = neighbor[rng.next_int(neighbor.len() as u64) as usize];
+    tree.update_root(new_root);
+
+    if !covered[new_root as usize] {
+      covered[new_root as usize] = true;
+      covered_count += 1;
+    }
+  }
+}
+
 fn main() {
+  let mut rng = Fmc256::from_seed(&[0, 0, 0, 42]);
   const PACKER_2D: CoordinatePacker<2> = CoordinatePacker::new(12);
   const PACKER_3D: CoordinatePacker<3> = CoordinatePacker::new(8);
 
-  let tree2d = fractal_tree2d(12, &PACKER_2D);
-  let tree3d = fractal_tree3d(8, &PACKER_3D);
+  println!("[INFO] Generating tree");
+  let mut tree2d = fractal_tree2d(12, &PACKER_2D);
+  let mut tree3d = fractal_tree3d(8, &PACKER_3D);
 
-  let path2d = dfs(&tree2d, &PACKER_2D);
+  println!("[INFO] Distorting tree");
+  distort(&mut tree2d, &PACKER_2D, &mut rng, 1 << 24);
+  // distort(&mut tree3d, &PACKER_3D, &mut rng, 1 << 24);
+
+  println!("[INFO] Traversing tree");
+  let path2d = bfs(&tree2d, &PACKER_2D);
   let path3d = dfs(&tree3d, &PACKER_3D);
 
+  println!("[INFO] Writing image");
   let mut buf = vec![0u8; (1 << 24) * 3];
   for (&index2d, &index3d) in path2d.iter().zip(&path3d) {
     let [r, g, b] = PACKER_3D.unpack(index3d);
@@ -575,6 +615,7 @@ fn main() {
     buf[v + 2] = b as u8;
   }
 
+  println!("[INFO] Saving image");
   let file = File::create("result.png").unwrap();
   let w = BufWriter::new(file);
 
