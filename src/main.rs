@@ -1,3 +1,5 @@
+use std::array;
+
 struct CoordinatePacker<const N: usize> {
   strides: [u32; N],
   next_strides: [u32; N],
@@ -248,6 +250,15 @@ impl Tree {
 
     Tree { parent, root }
   }
+
+  fn num_nodes(&self) -> usize {
+    self.parent.len()
+  }
+
+  fn update_root(&mut self, new_root: u32) {
+    self.parent[self.root as usize] = new_root;
+    self.root = new_root;
+  }
 }
 
 struct Fmc256 {
@@ -303,13 +314,33 @@ impl Fmc256 {
   }
 }
 
+struct BoundedList<T: Default, const N: usize> {
+  items: [T; N],
+  len: usize,
+}
+
+impl<T: Default, const N: usize> BoundedList<T, N> {
+  fn empty() -> Self {
+    Self {
+      items: array::from_fn(|_| T::default()),
+      len: 0,
+    }
+  }
+
+  fn push(&mut self, item: T) {
+    self.items[self.len] = item;
+    self.len += 1;
+  }
+}
+
 fn main() {
-  const PACKER: CoordinatePacker<2> = CoordinatePacker::from_sizes(&[8, 8]);
+  const SIZE: u16 = 2048;
+  const PACKER: CoordinatePacker<2> = CoordinatePacker::from_sizes(&[SIZE, SIZE]);
 
   let mut edges = Vec::<Edge>::new();
 
-  for y in 0u16..8 {
-    for x in 1u16..8 {
+  for y in 0..SIZE {
+    for x in 1..SIZE {
       edges.push(Edge {
         vertex_from: PACKER.pack(&[x, y]),
         vertex_to: PACKER.pack(&[x - 1, y]),
@@ -317,13 +348,48 @@ fn main() {
     }
   }
 
-  for y in 1u16..8 {
+  for y in 1..SIZE {
     edges.push(Edge {
       vertex_from: PACKER.pack(&[0, y]),
       vertex_to: PACKER.pack(&[0, y - 1]),
     });
   }
 
-  let tree = Tree::from_edges(&edges, 0);
-  dbg!(tree.parent);
+  let mut rng = Fmc256::from_seed(&[0, 0, 0, 42]);
+  let mut tree = Tree::from_edges(&edges, 0);
+  let mut visited = vec![false; tree.num_nodes()];
+  let mut visited_count = 1;
+
+  
+  visited[tree.root as usize] = true;
+  while visited_count < tree.num_nodes() {
+    let candidates = [
+      PACKER.neighbor::<0>(tree.root, -1),
+      PACKER.neighbor::<0>(tree.root, 1),
+      PACKER.neighbor::<1>(tree.root, -1),
+      PACKER.neighbor::<1>(tree.root, 1),
+    ];
+
+    let mut neighbors = BoundedList::<u32, 4>::empty();
+    for candidate in candidates {
+      if let Some(node) = candidate {
+        neighbors.push(node);
+      }
+    }
+
+    let new_root = neighbors.items[rng.next_int(neighbors.len as u64) as usize];
+    tree.update_root(new_root);
+
+    if !visited[new_root as usize] {
+      visited[new_root as usize] = true;
+      visited_count += 1;
+    }
+  }
+
+  for (u, &v) in tree.parent.iter().enumerate() {
+    let child = PACKER.unpack(u as u32);
+    let parent = PACKER.unpack(v);
+
+    println!("[{child:?}, {parent:?}],");
+  }
 }
