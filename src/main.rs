@@ -1,4 +1,7 @@
-use std::array;
+use std::{array, fs::File};
+use png;
+use std::io::BufWriter;
+use png::{ColorType, Encoder};
 
 struct CoordinatePacker<const N: usize> {
   log_size: u8,
@@ -39,12 +42,11 @@ impl<const N: usize> CoordinatePacker<N> {
   }
 
   #[inline]
-  fn neighbor<const AXIS: usize>(&self, index: u32, delta: i16) -> Option<u32> {
-    const { assert!(AXIS < N, "AXIS out of bounds") };
+  fn neighbor(&self, index: u32, axis: u32, delta: i16) -> Option<u32> {
 
     let log_size = u32::from(self.log_size);
-    let shift = (AXIS as u32) * log_size;
-    let mask = (1u32 << log_size) - 1;
+    let shift = axis * log_size;
+    let mask: u32 = (1 << log_size) - 1;
 
     let coord = (index >> shift) & mask;
     let offset = i32::from(delta).cast_unsigned();
@@ -117,8 +119,8 @@ mod tests {
     const SIZES: [u16; 3] = [128, 128, 128];
     const PACKER: CoordinatePacker<3> = CoordinatePacker::new(7);
 
-    fn check_axis<const AXIS: usize>(packer: &CoordinatePacker<3>, sizes: &[u16; 3]) {
-      let s = sizes[AXIS];
+    fn check_axis<const AXIS: u32>(packer: &CoordinatePacker<3>, sizes: &[u16; 3]) {
+      let s = sizes[AXIS as usize];
       let s_i = s as i16;
 
       let cases: [(u16, i16, Option<u16>); _] = [
@@ -146,17 +148,17 @@ mod tests {
       for base in bases {
         for &(coord, delta, expected_coord) in &cases {
           let mut coords = base;
-          coords[AXIS] = coord;
+          coords[AXIS as usize] = coord;
           let idx = packer.pack(&coords);
 
           let expected = expected_coord.map(|c| {
             let mut exp = base;
-            exp[AXIS] = c;
+            exp[AXIS as usize] = c;
             packer.pack(&exp)
           });
 
           assert_eq!(
-            packer.neighbor::<AXIS>(idx, delta),
+            packer.neighbor(idx, AXIS, delta),
             expected,
             "failed on axis={AXIS}, coords={coords:?}, delta={delta}"
           );
@@ -408,66 +410,179 @@ fn fractal_tree2d(log_size: u16, packer: &CoordinatePacker<2>) -> Tree {
     }
   }
 
-  Tree::from_edges(&edges, 0)
+  let mid: u16 = (1 << (log_size - 1)) - 1;
+  Tree::from_edges(&edges, packer.pack(&[mid, mid]))
+}
+
+fn fractal_tree3d(log_size: u16, packer: &CoordinatePacker<3>) -> Tree {
+  const NEG: u16 = u16::MAX; // -1 in two's complement u16
+
+  /// Precomputed `(u, v, w)` bases for the 8 reachable right-handed orientations.
+  const BASES: [[[u16; 3]; 3]; 8] = [
+    [[1, 0, 0],   [0, 1, 0],   [0, 0, 1]],   // 0
+    [[1, 0, 0],   [0, NEG, 0], [0, 0, NEG]], // 1
+    [[NEG, 0, 0], [0, 1, 0],   [0, 0, NEG]], // 2
+    [[NEG, 0, 0], [0, NEG, 0], [0, 0, 1]],   // 3
+    [[0, 1, 0],   [1, 0, 0],   [0, 0, NEG]], // 4
+    [[0, 1, 0],   [NEG, 0, 0], [0, 0, 1]],   // 5
+    [[0, NEG, 0], [1, 0, 0],   [0, 0, 1]],   // 6
+    [[0, NEG, 0], [NEG, 0, 0], [0, 0, NEG]], // 7
+  ];
+
+  /// `TRANSITIONS[orient][oct]` for octant `(a, b, c)` encoded as `(a << 2) | (b << 1) | c`.
+  const TRANSITIONS: [[u8; 8]; 8] = [
+    [0, 4, 6, 1, 5, 2, 3, 7],
+    [1, 6, 4, 0, 7, 3, 2, 5],
+    [2, 5, 7, 3, 4, 0, 1, 6],
+    [3, 7, 5, 2, 6, 1, 0, 4],
+    [4, 0, 2, 5, 1, 6, 7, 3],
+    [5, 2, 0, 4, 3, 7, 6, 1],
+    [6, 1, 3, 7, 0, 4, 5, 2],
+    [7, 3, 1, 6, 2, 5, 4, 0],
+  ];
+
+  #[inline]
+  fn vadd(a: [u16; 3], b: [u16; 3]) -> [u16; 3] {
+    [a[0].wrapping_add(b[0]), a[1].wrapping_add(b[1]), a[2].wrapping_add(b[2])]
+  }
+
+  #[inline]
+  fn vsub(a: [u16; 3], b: [u16; 3]) -> [u16; 3] {
+    [a[0].wrapping_sub(b[0]), a[1].wrapping_sub(b[1]), a[2].wrapping_sub(b[2])]
+  }
+
+  #[inline]
+  fn vmul(a: [u16; 3], s: u16) -> [u16; 3] {
+    [a[0].wrapping_mul(s), a[1].wrapping_mul(s), a[2].wrapping_mul(s)]
+  }
+
+  let mut edges: Vec<Edge> = Vec::new();
+
+  struct StackFrame {
+    log_size: u16,
+    orient: u8,
+    origin: [u16; 3],
+  }
+
+  let mut stack = vec![StackFrame {
+    log_size,
+    orient: 0,
+    origin: [0, 0, 0],
+  }];
+
+  while let Some(frame) = stack.pop() {
+    if frame.log_size == 0 {
+      continue;
+    }
+
+    let o = frame.origin;
+    let [u, v, w] = BASES[frame.orient as usize];
+
+    let log_half = frame.log_size - 1;
+    let half: u16 = 1 << log_half;
+    let end: u16 = (1 << frame.log_size) - 1;
+
+    let diag = vadd(vadd(u, v), w);
+    let m = vadd(o, vmul(diag, half));
+
+    let p000 = packer.pack(&vsub(m, diag));
+    let p001 = packer.pack(&vsub(m, vadd(u, v)));
+    let p010 = packer.pack(&vsub(m, vadd(u, w)));
+    let p011 = packer.pack(&vsub(m, u));
+    let p100 = packer.pack(&vsub(m, vadd(v, w)));
+    let p101 = packer.pack(&vsub(m, v));
+    let p110 = packer.pack(&vsub(m, w));
+    let p111 = packer.pack(&m);
+
+    edges.extend_from_slice(&[
+      Edge { vertex_from: p001, vertex_to: p000 },
+      Edge { vertex_from: p010, vertex_to: p000 },
+      Edge { vertex_from: p011, vertex_to: p001 },
+      Edge { vertex_from: p100, vertex_to: p000 },
+      Edge { vertex_from: p101, vertex_to: p001 },
+      Edge { vertex_from: p110, vertex_to: p010 },
+      Edge { vertex_from: p111, vertex_to: p011 },
+    ]);
+
+    if log_half > 0 {
+      let ue = vmul(u, end);
+      let ve = vmul(v, end);
+      let we = vmul(w, end);
+      let next = TRANSITIONS[frame.orient as usize];
+
+      let origins = [
+        o,
+        vadd(o, we),
+        vadd(o, ve),
+        vadd(vadd(o, ve), we),
+        vadd(o, ue),
+        vadd(vadd(o, ue), we),
+        vadd(vadd(o, ue), ve),
+        vadd(vadd(vadd(o, ue), ve), we),
+      ];
+
+      for oct in 0..8 {
+        stack.push(StackFrame {
+          log_size: log_half,
+          orient: next[oct],
+          origin: origins[oct],
+        });
+      }
+    }
+  }
+
+  let mid: u16 = (1 << (log_size - 1)) - 1;
+  Tree::from_edges(&edges, packer.pack(&[mid, mid, mid]))
+}
+
+fn dfs<const N: usize>(tree: &Tree, packer: &CoordinatePacker<N>) -> Vec<u32> {
+  let mut stack = vec![tree.root];
+  let mut path = Vec::<u32>::new();
+
+  while let Some(node) = stack.pop() {
+    path.push(node);
+
+    for axis in 0..N {
+      for delta in [-1, 1] {
+        if let Some(adj) = packer.neighbor(node, axis as u32, delta) {
+          if tree.parent[adj as usize] == node {
+            stack.push(adj);
+          }
+        }
+      }
+    }
+  }
+
+  path
 }
 
 fn main() {
-  const PACKER: CoordinatePacker<2> = CoordinatePacker::new(4);
+  const PACKER_2D: CoordinatePacker<2> = CoordinatePacker::new(12);
+  const PACKER_3D: CoordinatePacker<3> = CoordinatePacker::new(8);
 
-  let tree = fractal_tree2d(4, &PACKER);
-  dbg!(tree.num_nodes());
+  let tree2d = fractal_tree2d(12, &PACKER_2D);
+  let tree3d = fractal_tree3d(8, &PACKER_3D);
 
+  let path2d = dfs(&tree2d, &PACKER_2D);
+  let path3d = dfs(&tree3d, &PACKER_3D);
 
-  // for y in 0..SIZE {
-  //   for x in 1..SIZE {
-  //     edges.push(Edge {
-  //       vertex_from: PACKER.pack(&[x, y]),
-  //       vertex_to: PACKER.pack(&[x - 1, y]),
-  //     });
-  //   }
-  // }
-
-  // for y in 1..SIZE {
-  //   edges.push(Edge {
-  //     vertex_from: PACKER.pack(&[0, y]),
-  //     vertex_to: PACKER.pack(&[0, y - 1]),
-  //   });
-  // }
-
-  // let mut rng = Fmc256::from_seed(&[0, 0, 0, 42]);
-  // let mut tree = Tree::from_edges(&edges, 0);
-  // let mut visited = vec![false; tree.num_nodes()];
-  // let mut visited_count = 1;
-  // 
-  // visited[tree.root as usize] = true;
-  // while visited_count < tree.num_nodes() {
-  //   let candidates = [
-  //     PACKER.neighbor::<0>(tree.root, -1),
-  //     PACKER.neighbor::<0>(tree.root, 1),
-  //     PACKER.neighbor::<1>(tree.root, -1),
-  //     PACKER.neighbor::<1>(tree.root, 1),
-  //   ];
-
-  //   let mut neighbors = BoundedList::<u32, 4>::empty();
-  //   for candidate in candidates {
-  //     if let Some(node) = candidate {
-  //       neighbors.push(node);
-  //     }
-  //   }
-
-  //   let new_root = neighbors.items[rng.next_int(neighbors.len as u64) as usize];
-  //   tree.update_root(new_root);
-
-  //   if !visited[new_root as usize] {
-  //     visited[new_root as usize] = true;
-  //     visited_count += 1;
-  //   }
-  // }
-
-  for (u, &v) in tree.parent.iter().enumerate() {
-    let child = PACKER.unpack(u as u32);
-    let parent = PACKER.unpack(v);
-
-    println!("[{child:?}, {parent:?}],");
+  let mut buf = vec![0u8; (1 << 24) * 3];
+  for (&index2d, &index3d) in path2d.iter().zip(&path3d) {
+    let [r, g, b] = PACKER_3D.unpack(index3d);
+    let v = (index2d as usize) * 3;
+    buf[v + 0] = r as u8;
+    buf[v + 1] = g as u8;
+    buf[v + 2] = b as u8;
   }
+
+  let file = File::create("result.png").unwrap();
+  let w = BufWriter::new(file);
+
+  let mut encoder = Encoder::new(w, 4096, 4096);
+  encoder.set_color(ColorType::Rgb);
+  encoder.set_depth(png::BitDepth::Eight);
+
+  let mut writer = encoder.write_header().unwrap();
+
+  writer.write_image_data(&buf).unwrap();
 }
