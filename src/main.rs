@@ -1,42 +1,38 @@
 use std::array;
 
 struct CoordinatePacker<const N: usize> {
-  strides: [u32; N],
-  next_strides: [u32; N],
+  log_size: u8,
 }
 
 impl<const N: usize> CoordinatePacker<N> {
-  const fn from_sizes(sizes: &[u16; N]) -> Self {
-    let mut strides = [1u32; N];
-    let mut next_strides = [0u32; N];
-    let mut total = 1;
+  const fn new(log_size: u8) -> Self {
+    assert!(log_size <= 16, "log_size exceeds u16 coordinate range");
+    assert!((log_size as usize) * N <= 32, "packed index exceeds u32");
+    Self { log_size }
+  }
 
-    let mut i = 0;
-    while i < N {
-      strides[i] = total;
-      total *= sizes[i] as u32;
-      next_strides[i] = total;
-      i += 1;
+  #[inline]
+  fn pack(&self, coords: &[u16; N]) -> u32 {
+    let shift = u32::from(self.log_size);
+    let mut out = 0u32;
+
+    for &c in coords.iter().rev() {
+      out = (out << shift) | u32::from(c);
     }
 
-    Self { strides, next_strides }
+    out
   }
 
-  fn pack(&self, coords: &[u16; N]) -> u32 {
-    coords.iter()
-      .zip(&self.strides)
-      .map(|(&x, &y)| u32::from(x) * y)
-      .sum()
-  }
-
+  #[inline]
   fn unpack(&self, packed: u32) -> [u16; N] {
+    let shift = u32::from(self.log_size);
+    let mask = (1u32 << shift) - 1;
     let mut n = packed;
 
     let mut out = [0u16; N];
-    for (item, &stride) in out.iter_mut().zip(&self.strides).rev() {
-      let rem = n / stride;
-      *item = rem as u16;
-      n -= rem * stride;
+    for item in &mut out {
+      *item = (n & mask) as u16;
+      n >>= shift;
     }
 
     out
@@ -46,15 +42,16 @@ impl<const N: usize> CoordinatePacker<N> {
   fn neighbor<const AXIS: usize>(&self, index: u32, delta: i16) -> Option<u32> {
     const { assert!(AXIS < N, "AXIS out of bounds") };
 
-    let stride = self.strides[AXIS];
-    let next_stride = self.next_strides[AXIS];
+    let log_size = u32::from(self.log_size);
+    let shift = (AXIS as u32) * log_size;
+    let mask = (1u32 << log_size) - 1;
 
-    let pos = index % next_stride;
-    let offset = i32::from(delta).cast_unsigned().wrapping_mul(stride);
-    let new_pos = pos.wrapping_add(offset);
+    let coord = (index >> shift) & mask;
+    let offset = i32::from(delta).cast_unsigned();
+    let new_coord = coord.wrapping_add(offset);
 
-    if new_pos < next_stride {
-      Some(index.wrapping_add(offset))
+    if new_coord <= mask {
+      Some(index.wrapping_add(offset << shift))
     } else {
       None
     }
@@ -68,7 +65,7 @@ mod tests {
   #[test]
   fn round_trip_2d() {
     const SIZES: [u16; 2] = [1024, 1024];
-    const PACKER: CoordinatePacker<2> = CoordinatePacker::from_sizes(&SIZES);
+    const PACKER: CoordinatePacker<2> = CoordinatePacker::new(10);
 
     let mut min = u32::MAX;
     let mut max = u32::MIN;
@@ -91,8 +88,8 @@ mod tests {
 
   #[test]
   fn round_trip_3d() {
-    const SIZES: [u16; 3] = [96, 96, 96];
-    const PACKER: CoordinatePacker<3> = CoordinatePacker::from_sizes(&SIZES);
+    const SIZES: [u16; 3] = [64, 64, 64];
+    const PACKER: CoordinatePacker<3> = CoordinatePacker::new(6);
 
     let mut min = u32::MAX;
     let mut max = u32::MIN;
@@ -117,8 +114,8 @@ mod tests {
 
   #[test]
   fn neighbor_3d_cases() {
-    const SIZES: [u16; 3] = [96, 96, 96];
-    const PACKER: CoordinatePacker<3> = CoordinatePacker::from_sizes(&SIZES);
+    const SIZES: [u16; 3] = [128, 128, 128];
+    const PACKER: CoordinatePacker<3> = CoordinatePacker::new(7);
 
     fn check_axis<const AXIS: usize>(packer: &CoordinatePacker<3>, sizes: &[u16; 3]) {
       let s = sizes[AXIS];
@@ -333,58 +330,139 @@ impl<T: Default, const N: usize> BoundedList<T, N> {
   }
 }
 
+fn fractal_tree2d(log_size: u16, packer: &CoordinatePacker<2>) -> Tree {
+  let mut edges: Vec<Edge> = Vec::new();
+
+  #[derive(Debug)]
+  struct StackFrame {
+    log_size: u16,
+    origin: [u16; 2],
+    direction: [u16; 2],
+  }
+
+  let mut stack = vec![StackFrame {
+    log_size,
+    origin: [0, 0],
+    direction: [1, 0],
+  }];
+
+  while let Some(frame) = stack.pop() {
+    let [x, y] = frame.origin;
+    let [ux, uy] = frame.direction;
+    let [vx, vy] = [uy.wrapping_neg(), ux];
+
+    let log_half = frame.log_size - 1;
+    let half: u16 = 1 << log_half;
+    let end: u16 = (1 << frame.log_size) - 1;
+
+    let mx = x.wrapping_add(ux.wrapping_add(vx).wrapping_mul(half));
+    let my = y.wrapping_add(uy.wrapping_add(vy).wrapping_mul(half));
+
+    let ex = x.wrapping_add(ux.wrapping_add(vx).wrapping_mul(end));
+    let ey = y.wrapping_add(uy.wrapping_add(vy).wrapping_mul(end));
+
+    // p0 = m - u - v, p1 = m - u, p2 = m - v, p3 = m
+    let p0 = packer.pack(&[
+      mx.wrapping_sub(ux).wrapping_sub(vx),
+      my.wrapping_sub(uy).wrapping_sub(vy),
+    ]);
+    let p1 = packer.pack(&[mx.wrapping_sub(ux), my.wrapping_sub(uy)]);
+    let p2 = packer.pack(&[mx.wrapping_sub(vx), my.wrapping_sub(vy)]);
+    let p3 = packer.pack(&[mx, my]);
+
+    edges.extend_from_slice(&[
+      Edge { vertex_from: p1, vertex_to: p0 },
+      Edge { vertex_from: p2, vertex_to: p0 },
+      Edge { vertex_from: p3, vertex_to: p1 },
+    ]);
+
+    if log_half > 0 {
+      stack.extend([
+        StackFrame {
+          log_size: log_half,
+          origin: [x, y],
+          direction: [ux, uy],
+        },
+        StackFrame {
+          log_size: log_half,
+          origin: [
+            x.wrapping_add(ux.wrapping_mul(end)),
+            y.wrapping_add(uy.wrapping_mul(end)),
+          ],
+          direction: [vx, vy],
+        },
+        StackFrame {
+          log_size: log_half,
+          origin: [ex, ey],
+          direction: [ux.wrapping_neg(), uy.wrapping_neg()],
+        },
+        StackFrame {
+          log_size: log_half,
+          origin: [
+            x.wrapping_add(vx.wrapping_mul(end)),
+            y.wrapping_add(vy.wrapping_mul(end)),
+          ],
+          direction: [vx.wrapping_neg(), vy.wrapping_neg()],
+        },
+      ]);
+    }
+  }
+
+  Tree::from_edges(&edges, 0)
+}
+
 fn main() {
-  const SIZE: u16 = 2048;
-  const PACKER: CoordinatePacker<2> = CoordinatePacker::from_sizes(&[SIZE, SIZE]);
+  const PACKER: CoordinatePacker<2> = CoordinatePacker::new(4);
 
-  let mut edges = Vec::<Edge>::new();
+  let tree = fractal_tree2d(4, &PACKER);
+  dbg!(tree.num_nodes());
 
-  for y in 0..SIZE {
-    for x in 1..SIZE {
-      edges.push(Edge {
-        vertex_from: PACKER.pack(&[x, y]),
-        vertex_to: PACKER.pack(&[x - 1, y]),
-      });
-    }
-  }
 
-  for y in 1..SIZE {
-    edges.push(Edge {
-      vertex_from: PACKER.pack(&[0, y]),
-      vertex_to: PACKER.pack(&[0, y - 1]),
-    });
-  }
+  // for y in 0..SIZE {
+  //   for x in 1..SIZE {
+  //     edges.push(Edge {
+  //       vertex_from: PACKER.pack(&[x, y]),
+  //       vertex_to: PACKER.pack(&[x - 1, y]),
+  //     });
+  //   }
+  // }
 
-  let mut rng = Fmc256::from_seed(&[0, 0, 0, 42]);
-  let mut tree = Tree::from_edges(&edges, 0);
-  let mut visited = vec![false; tree.num_nodes()];
-  let mut visited_count = 1;
+  // for y in 1..SIZE {
+  //   edges.push(Edge {
+  //     vertex_from: PACKER.pack(&[0, y]),
+  //     vertex_to: PACKER.pack(&[0, y - 1]),
+  //   });
+  // }
 
-  
-  visited[tree.root as usize] = true;
-  while visited_count < tree.num_nodes() {
-    let candidates = [
-      PACKER.neighbor::<0>(tree.root, -1),
-      PACKER.neighbor::<0>(tree.root, 1),
-      PACKER.neighbor::<1>(tree.root, -1),
-      PACKER.neighbor::<1>(tree.root, 1),
-    ];
+  // let mut rng = Fmc256::from_seed(&[0, 0, 0, 42]);
+  // let mut tree = Tree::from_edges(&edges, 0);
+  // let mut visited = vec![false; tree.num_nodes()];
+  // let mut visited_count = 1;
+  // 
+  // visited[tree.root as usize] = true;
+  // while visited_count < tree.num_nodes() {
+  //   let candidates = [
+  //     PACKER.neighbor::<0>(tree.root, -1),
+  //     PACKER.neighbor::<0>(tree.root, 1),
+  //     PACKER.neighbor::<1>(tree.root, -1),
+  //     PACKER.neighbor::<1>(tree.root, 1),
+  //   ];
 
-    let mut neighbors = BoundedList::<u32, 4>::empty();
-    for candidate in candidates {
-      if let Some(node) = candidate {
-        neighbors.push(node);
-      }
-    }
+  //   let mut neighbors = BoundedList::<u32, 4>::empty();
+  //   for candidate in candidates {
+  //     if let Some(node) = candidate {
+  //       neighbors.push(node);
+  //     }
+  //   }
 
-    let new_root = neighbors.items[rng.next_int(neighbors.len as u64) as usize];
-    tree.update_root(new_root);
+  //   let new_root = neighbors.items[rng.next_int(neighbors.len as u64) as usize];
+  //   tree.update_root(new_root);
 
-    if !visited[new_root as usize] {
-      visited[new_root as usize] = true;
-      visited_count += 1;
-    }
-  }
+  //   if !visited[new_root as usize] {
+  //     visited[new_root as usize] = true;
+  //     visited_count += 1;
+  //   }
+  // }
 
   for (u, &v) in tree.parent.iter().enumerate() {
     let child = PACKER.unpack(u as u32);
