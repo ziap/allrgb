@@ -260,11 +260,13 @@ impl Fmc256 {
 
   fn from_seed(seed: &[u64; 4]) -> Self {
     let mut state = *seed;
+    let mut rc = Self::MUL as u64;
 
-    for _ in 0..3 {
+    for _ in 0..2 {
       let mut carry = u128::from(state[3]);
       for i in 0..3 {
-        carry += u128::from(state[i]) * Self::MUL;
+        rc = rc.wrapping_mul(Self::MUL as u64);
+        carry += u128::from(state[i]) * Self::MUL + u128::from(rc);
         let lo = carry as u64;
         carry >>= 64;
 
@@ -276,7 +278,7 @@ impl Fmc256 {
       state[3] = carry as u64;
     }
 
-    if state == [0; 4] || state == Self::BAD_STATE {
+    if state == Self::BAD_STATE {
       state[0] ^= 1;
     }
 
