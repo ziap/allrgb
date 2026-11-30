@@ -259,35 +259,20 @@ impl Fmc256 {
   const BAD_STATE: [u64; 4] = [u64::MAX, u64::MAX, u64::MAX, (Self::MUL - 1) as u64];
 
   fn from_seed(seed: &[u64; 4]) -> Self {
-    let mut state: [u64; 4] = [
-      0x736f6d6570736575 ^ seed[0],
-      0x646f72616e646f6d ^ seed[1],
-      0x6c7967656e657261 ^ seed[2],
-      0x7465646279746573 ^ seed[3],
-    ];
+    let mut state = *seed;
 
-    for _ in 0..4 {
-      state[0] = state[0].wrapping_add(state[1]);
-      state[1] = state[1].rotate_left(13);
-      state[1] ^= state[0];
-      state[0] = state[0].rotate_left(32);
-      state[2] = state[2].wrapping_add(state[3]);
-      state[3] = state[3].rotate_left(16);
-      state[3] ^= state[2];
-      state[0] = state[0].wrapping_add(state[3]);
-      state[3] = state[3].rotate_left(21);
-      state[3] ^= state[0];
-      state[2] = state[2].wrapping_add(state[1]);
-      state[1] = state[1].rotate_left(17);
-      state[1] ^= state[2];
-      state[2] = state[2].rotate_left(32);
-
+    for _ in 0..3 {
       let mut carry = u128::from(state[3]);
-      for limb in state[0..3].iter_mut() {
-        let m = u128::from(*limb) * Self::MUL + carry;
-        *limb = m as u64;
-        carry = m >> 64;
+      for i in 0..3 {
+        carry += u128::from(state[i]) * Self::MUL;
+        let lo = carry as u64;
+        carry >>= 64;
+
+        state[i] = lo;
+        state[(i + 1) % 3] ^= lo;
+        state[(i + 2) % 3] ^= lo;
       }
+
       state[3] = carry as u64;
     }
 
