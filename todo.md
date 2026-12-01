@@ -1,0 +1,6 @@
+-[x] Implement tree data structure
+-[x] Origin shift algorithm
+-[ ] Fractal spanning tree
+-[ ] Traverse spanning tree as a hamiltonian cycle
+-[ ] Render image (PPM first)
+-[ ] WASM
