@@ -1,5 +1,5 @@
 use crate::lattice::CoordinatePacker;
-use crate::tree::{Edge, Tree};
+use crate::tree::Tree;
 
 const NEG: u16 = u16::MAX; // -1 in two's complement u16
 
@@ -54,25 +54,79 @@ fn vmul(a: [u16; 3], s: u16) -> [u16; 3] {
 	]
 }
 
+#[derive(Clone, Copy)]
 struct StackFrame {
-	log_size: u16,
+	log_size: u8,
 	orient: u8,
+	entry_origin: bool,
 	origin: [u16; 3],
 }
 
-pub fn fractal_tree3d(log_size: u16, packer: &CoordinatePacker<3>) -> Tree {
-	let mut edges: Vec<Edge> = Vec::new();
-
-	let mut stack = vec![StackFrame {
-		log_size,
+impl StackFrame {
+	const DUMMY: Self = Self {
+		log_size: 0,
 		orient: 0,
+		entry_origin: false,
 		origin: [0, 0, 0],
-	}];
+	};
+}
 
-	while let Some(frame) = stack.pop() {
-		if frame.log_size == 0 {
-			continue;
-		}
+pub fn fractal_tree3d(packer: &CoordinatePacker<3>) -> Tree {
+	let log_size = packer.log_size;
+	let end: u16 = (1 << log_size) - 1;
+	let dense_len: usize = 1 << (3 * log_size);
+	let mut parent: Box<[u32]> = vec![0; dense_len].into();
+
+	let half: u16 = 1 << (log_size - 1);
+	let root = packer.pack(&[half - 1, half - 1, half - 1]);
+	let p001 = packer.pack(&[half - 1, half - 1, half]);
+	let p010 = packer.pack(&[half - 1, half, half - 1]);
+	let p011 = packer.pack(&[half - 1, half, half]);
+	let p100 = packer.pack(&[half, half - 1, half - 1]);
+	let p101 = packer.pack(&[half, half - 1, half]);
+	let p110 = packer.pack(&[half, half, half - 1]);
+	let p111 = packer.pack(&[half, half, half]);
+
+	parent[root as usize] = root;
+	parent[p001 as usize] = root;
+	parent[p010 as usize] = root;
+	parent[p011 as usize] = p001;
+	parent[p100 as usize] = root;
+	parent[p101 as usize] = p001;
+	parent[p110 as usize] = p010;
+	parent[p111 as usize] = p011;
+
+	let log_half = log_size - 1;
+	if log_half == 0 {
+		return Tree { parent, root };
+	}
+
+	let next0 = TRANSITIONS[0];
+	let origins0 = [
+		[0, 0, 0],
+		[0, 0, end],
+		[0, end, 0],
+		[0, end, end],
+		[end, 0, 0],
+		[end, 0, end],
+		[end, end, 0],
+		[end, end, end],
+	];
+
+	let mut stack = [StackFrame::DUMMY; 72];
+	for oct in 0..8 {
+		stack[oct] = StackFrame {
+			log_size: log_half,
+			orient: next0[oct],
+			entry_origin: false,
+			origin: origins0[oct],
+		};
+	}
+	let mut sp = 8usize;
+
+	while sp > 0 {
+		sp -= 1;
+		let frame = stack[sp];
 
 		let o = frame.origin;
 		let [u, v, w] = BASES[frame.orient as usize];
@@ -93,36 +147,23 @@ pub fn fractal_tree3d(log_size: u16, packer: &CoordinatePacker<3>) -> Tree {
 		let p110 = packer.pack(&vsub(m, w));
 		let p111 = packer.pack(&m);
 
-		edges.extend_from_slice(&[
-			Edge {
-				vertex_from: p001,
-				vertex_to: p000,
-			},
-			Edge {
-				vertex_from: p010,
-				vertex_to: p000,
-			},
-			Edge {
-				vertex_from: p011,
-				vertex_to: p001,
-			},
-			Edge {
-				vertex_from: p100,
-				vertex_to: p000,
-			},
-			Edge {
-				vertex_from: p101,
-				vertex_to: p001,
-			},
-			Edge {
-				vertex_from: p110,
-				vertex_to: p010,
-			},
-			Edge {
-				vertex_from: p111,
-				vertex_to: p011,
-			},
-		]);
+		if frame.entry_origin {
+			parent[p001 as usize] = p000;
+			parent[p010 as usize] = p000;
+			parent[p011 as usize] = p001;
+			parent[p100 as usize] = p000;
+			parent[p101 as usize] = p001;
+			parent[p110 as usize] = p010;
+			parent[p111 as usize] = p011;
+		} else {
+			parent[p000 as usize] = p001;
+			parent[p001 as usize] = p011;
+			parent[p010 as usize] = p000;
+			parent[p011 as usize] = p111;
+			parent[p100 as usize] = p000;
+			parent[p101 as usize] = p001;
+			parent[p110 as usize] = p010;
+		}
 
 		if log_half > 0 {
 			let ue = vmul(u, end);
@@ -141,16 +182,18 @@ pub fn fractal_tree3d(log_size: u16, packer: &CoordinatePacker<3>) -> Tree {
 				vadd(vadd(vadd(o, ue), ve), we),
 			];
 
+			let origin_oct = if frame.entry_origin { 0 } else { 7 };
 			for oct in 0..8 {
-				stack.push(StackFrame {
+				stack[sp + oct] = StackFrame {
 					log_size: log_half,
 					orient: next[oct],
+					entry_origin: oct == origin_oct,
 					origin: origins[oct],
-				});
+				};
 			}
+			sp += 8;
 		}
 	}
 
-	let mid: u16 = (1 << (log_size - 1)) - 1;
-	Tree::from_edges(&edges, packer.pack(&[mid, mid, mid]))
+	Tree { parent, root }
 }

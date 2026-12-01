@@ -1,5 +1,5 @@
 pub struct CoordinatePacker<const N: usize> {
-	log_size: u8,
+	pub log_size: u8,
 }
 
 impl<const N: usize> CoordinatePacker<N> {

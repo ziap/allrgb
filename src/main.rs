@@ -44,8 +44,8 @@ fn main() {
 	const PACKER_3D: CoordinatePacker<3> = CoordinatePacker::new(8);
 
 	println!("[INFO] Generating trees");
-	let mut tree2d = fractal_tree2d(12, &PACKER_2D);
-	let mut tree3d = fractal_tree3d(8, &PACKER_3D);
+	let mut tree2d = fractal_tree2d(&PACKER_2D);
+	let mut tree3d = fractal_tree3d(&PACKER_3D);
 
 	println!("[INFO] Distorting trees");
 	distort_fraction(&mut tree2d, &PACKER_2D, &mut rng, args.distort_img);
