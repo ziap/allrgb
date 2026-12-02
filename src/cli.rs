@@ -10,7 +10,7 @@ pub struct Args {
 	pub seed: [u64; 4],
 
 	/// Output PNG path
-	#[arg(short, long, default_value = "result.png")]
+	#[arg(short, long, default_value = "result.bmp")]
 	pub output: Box<Path>,
 
 	/// Fraction of image pixels the distortion walk must visit (0.0 to 1.0)

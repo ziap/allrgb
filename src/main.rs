@@ -56,17 +56,14 @@ fn main() {
 	let path3d = traverse(args.traverse_rgb, &tree3d, &PACKER_3D);
 
 	println!("[INFO] Writing image");
-	let mut buf = vec![0u8; (1 << 24) * 3];
+	let mut buf = vec![[0u8; 3]; 1 << 24];
 	for (&index2d, &index3d) in path2d.iter().zip(&path3d) {
 		let [r, g, b] = PACKER_3D.unpack(index3d);
-		let v = (index2d as usize) * 3;
-		buf[v + 0] = r as u8;
-		buf[v + 1] = g as u8;
-		buf[v + 2] = b as u8;
+    buf[index2d as usize] = [ r as u8, g as u8, b as u8 ];
 	}
 
 	println!("[INFO] Saving image");
-	if let Err(e) = output::write_png(&args.output, 4096, 4096, &buf) {
+	if let Err(e) = output::write_bmp(&args.output, 4096, 4096, &buf) {
 		eprintln!("[ERROR] Failed to write {}: {e}", args.output.display());
 		std::process::exit(1);
 	}
